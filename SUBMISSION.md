@@ -209,6 +209,22 @@ These shares measure cost, not quality: to see whether a stage earns its place, 
 
 `TEAM=team.yml SEED=12345 PRESET=medium ROWS=50 make fight`. Messy file sha256 `58a104d27e33`. Team file sha256 `11468fd21b9a`, stock `13571dac3037`.
 
+### Second seed
+
+We ran the same team on the same machine on a second seed, 4242. That card also passes `check-card`. The full card is in [`cards/seed-4242/fight-card.md`](cards/seed-4242/fight-card.md), and its JSON is in [`cards/seed-4242/fight-card.json`](cards/seed-4242/fight-card.json).
+
+| | Seed 12345 | Seed 4242 |
+|---|---|---|
+| Featherweight net repair | **97.5%** | **100.0%** |
+| Stock net repair | 6.2% | 36.6% |
+| Delta | **+91.3** | **+63.4** |
+| Problems fixed | 79 / 81 | 93 / 93 |
+| Clean cells broken | 0 | 0 |
+| Request seconds (team) | 64.9 | 68.4 |
+| Net repair per GB | 98.5 | 101.0 |
+
+The stock team swings a lot from seed to seed (6.2% and 36.6%). Featherweight stays between 97.5% and 100%, with no clean cells broken on either seed.
+
 ## 2. Team
 
 **Featherweight: one 0.99 GB model, `qwen2.5-coder:1.5b`.** Every other entry we could see when we started used `qwen2.5:3b` (1.93 GB). Two of them had tried a 1.5B model and given up on it: one reported 56.8% net repair, another found the 1.5B model never set `drop`. We took that as our question. What exactly makes this job too hard for a small model, and can the team file take those parts away?
@@ -253,12 +269,21 @@ The coder model beat the 3B model at both, at half the weight.
 
 | Variant | 12345 | 4242 | 2026 | Mean |
 |---|---|---|---|---|
-| **Full team** | 97.5% | 100.0% | 94.1% | **97.2%** |
+| **Full team** (`qwen2.5-coder:1.5b`) | 97.5% | 100.0% | 94.1% | **97.2%** |
+| Without the junk stages (only `dedup` tags rows for removal) | 84.0% | 93.5% | 94.1% | 90.5% |
+| Without the vendor route (every row goes to `vendor-fix`, which picks from the 31-name list) | 87.7% | 98.9% | 93.1% | 93.2% |
 | Without `leftover-labels` | 97.5% | 96.8% | 94.1% | 96.1% |
 | Without the note route (one general note stage) | 97.5% | 100.0% | 94.1% | 97.2% |
+| Same team on `qwen2.5:3b` (1.93 GB) | 87.7% | 96.8% | 96.1% | 93.5% |
+| Same team on `qwen2.5:1.5b` | 88.9% | 63.4% | 84.3% | 78.9% |
 
+The junk stages and the vendor route made the biggest difference. Swapping the model mattered more than removing any single stage.
+
+- **Without the junk stages**, `dedup` alone leaves junk rows behind. On seed 12345, 2 junk rows are kept, which costs 10 broken cells, and net repair falls to 84.0%.
+- **Without the vendor route**, the vendor column on seed 12345 drops to 58.8%, against 100% with the route. Picking from a list of 31 names, the model keeps odd capitals and spaces. Typing one name it is given, it does not.
 - **Without `leftover-labels`**, seed 4242 drops to 89.7% on the category column, against 100% with the pass. Those are the copied old labels from point 3.
 - **Without the note route**, the mean is unchanged, but the note column is not. On seed 12345 the general note stage fixed 66.7% of note cells, against 100% with the route. The net only matches because the amount stage happened to do better in that run.
+- **On `qwen2.5:3b`**, the same team scores 93.5%, at twice the weight. It also takes about 100 s per run against 64 s, and it misreads more dates. **On `qwen2.5:1.5b`**, 14 to 16 rows per run come back unreadable, and the mean falls to 78.9%. The coder model is what makes the small-model plan work.
 
 **Holds across seeds.** We ran the final team in the lab on six seeds:
 
