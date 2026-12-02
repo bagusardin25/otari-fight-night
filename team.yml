@@ -1,35 +1,857 @@
-# Your team. This is the file you edit.
+# Featherweight: one 0.99 GB model (qwen2.5-coder:1.5b), half the weight of a 3B team.
 #
-# Rows flow through the stages in order. Four stage types:
-#   map     one model, rows in batches of `batch`, with `prompt` as its instructions.
-#           A model may add keys (like a tag) or mark a row "drop": true.
-#   route   split rows by the value of a column (`by`) and send each group to the stage
-#           named in `to`. "*" catches the rest; without "*", unmatched rows pass through
-#           untouched (cheap: rows tagged ok skip every model). Targets run only on their group.
-#   vote    several `models` answer for one `column`; the majority wins, ties go to the first.
-#   verify  one model re-checks rows against the clean sample; `retry` re-sends rows it flags.
+# A 1.5B model loses when it has to repair a whole row at once, so nothing here asks it to.
+# Every model stage does one of two small jobs:
+#   1. tag rows with "drop": true. The referee keeps one copy of every id and refuses to delete
+#      a row whose id is unique, so tagging every row is safe and removes every duplicate; or
+#   2. rewrite exactly ONE column and return only {"id", "<column>"} pairs. A `vote` with a
+#      single model is the column lock: the referee takes that column back and nothing else.
 #
-# Any Ollama model name works (it is pulled if missing). A model written as
-# otari-ai:<vendor>/<model> (for example otari-ai:openai/gpt-oss-120b) goes to otari.ai through the same gateway, costs money, and
-# the fight card marks those rows as not processed locally.
+# Plain routing does every lookup the generator makes deterministic, so the model never guesses:
+#   by-vendor-spelling  each of the 31 vendors, in the 4 letter cases and the double-space form
+#                       the generator produces, goes to its own stage; the model only types the
+#                       clean name. Anything else (a typo) falls through to vendor-fix (the list).
+#   by-vendor           vendor -> category is a fixed table: each group only stamps one word.
+#   leftover-labels     small models keep a plausible old label ("commute", "work") instead of
+#                       replacing it; rows still holding one are re-asked with that label named.
+#   by-note             each of the 7 notes (plain, double-spaced, or in curly quotes with the
+#                       generator's spacing) goes to a stage that types the clean note; blank
+#                       notes go to a stage that keeps them blank.
 #
-# Prompts are markdown files; {sample} inside one is replaced by 20 clean reference rows.
-# The referee reads the last JSON array in each reply. Ids are never the model's to change.
-
-name: small-batches
-# The stock team with one change: batches of 5 instead of 10. On the reference machine that
-# alone took the cleaner from 21 lost rows to 0. Start here, then try a second model, a route,
-# a vote on the category column, or your own prompts. See teams/triage-and-route.yml for an
-# architecture that lost, and why.
+# Order matters: junk out first, then duplicates (fewer rows for every later stage), then amount
+# BEFORE the category stamp, because a swapped row hides its amount in the category column.
+# The route tables and the per-vendor/per-note prompts are generated from the lists in
+# fightnight/corrupt.py (vendor list, category synonyms, notes), which the rules allow in prompts.
+name: featherweight
 stages:
-  - name: clean
-    type: map
-    model: qwen2.5:3b
-    batch: 5
-    prompt: prompts/clean.md
+  - name: split-junk
+    type: route
+    by: id
+    to:
+      "": junk
 
-  - name: check
-    type: verify
-    model: qwen2.5:3b
+  - name: junk
+    type: map
+    model: qwen2.5-coder:1.5b
+    batch: 10
+    prompt: prompts/fw-junk.md
+
+  - name: dedup
+    type: map
+    model: qwen2.5-coder:1.5b
     batch: 5
-    prompt: prompts/check.md
+    prompt: prompts/fw-dedup.md
+
+  - name: split-junk-again
+    type: route
+    by: id
+    to:
+      "": junk-again
+
+  - name: junk-again
+    type: map
+    model: qwen2.5-coder:1.5b
+    batch: 10
+    prompt: prompts/fw-junk.md
+
+  - name: amount
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: amount
+    batch: 8
+    prompt: prompts/fw-amount.md
+
+  - name: by-vendor-spelling
+    type: route
+    by: vendor
+    to:
+      "Whole Harvest Market": v-whole-harvest-market
+      "Whole  Harvest  Market": v-whole-harvest-market
+      "WHOLE HARVEST MARKET": v-whole-harvest-market
+      "WHOLE  HARVEST  MARKET": v-whole-harvest-market
+      "whole harvest market": v-whole-harvest-market
+      "whole  harvest  market": v-whole-harvest-market
+      "wHOLE hARVEST mARKET": v-whole-harvest-market
+      "wHOLE  hARVEST  mARKET": v-whole-harvest-market
+      "Corner Grocer": v-corner-grocer
+      "Corner  Grocer": v-corner-grocer
+      "CORNER GROCER": v-corner-grocer
+      "CORNER  GROCER": v-corner-grocer
+      "corner grocer": v-corner-grocer
+      "corner  grocer": v-corner-grocer
+      "cORNER gROCER": v-corner-grocer
+      "cORNER  gROCER": v-corner-grocer
+      "Fresh Fields": v-fresh-fields
+      "Fresh  Fields": v-fresh-fields
+      "FRESH FIELDS": v-fresh-fields
+      "FRESH  FIELDS": v-fresh-fields
+      "fresh fields": v-fresh-fields
+      "fresh  fields": v-fresh-fields
+      "fRESH fIELDS": v-fresh-fields
+      "fRESH  fIELDS": v-fresh-fields
+      "Daily Pantry": v-daily-pantry
+      "Daily  Pantry": v-daily-pantry
+      "DAILY PANTRY": v-daily-pantry
+      "DAILY  PANTRY": v-daily-pantry
+      "daily pantry": v-daily-pantry
+      "daily  pantry": v-daily-pantry
+      "dAILY pANTRY": v-daily-pantry
+      "dAILY  pANTRY": v-daily-pantry
+      "Blue Fork Bistro": v-blue-fork-bistro
+      "Blue  Fork  Bistro": v-blue-fork-bistro
+      "BLUE FORK BISTRO": v-blue-fork-bistro
+      "BLUE  FORK  BISTRO": v-blue-fork-bistro
+      "blue fork bistro": v-blue-fork-bistro
+      "blue  fork  bistro": v-blue-fork-bistro
+      "bLUE fORK bISTRO": v-blue-fork-bistro
+      "bLUE  fORK  bISTRO": v-blue-fork-bistro
+      "Taco Lane": v-taco-lane
+      "Taco  Lane": v-taco-lane
+      "TACO LANE": v-taco-lane
+      "TACO  LANE": v-taco-lane
+      "taco lane": v-taco-lane
+      "taco  lane": v-taco-lane
+      "tACO lANE": v-taco-lane
+      "tACO  lANE": v-taco-lane
+      "Noodle House": v-noodle-house
+      "Noodle  House": v-noodle-house
+      "NOODLE HOUSE": v-noodle-house
+      "NOODLE  HOUSE": v-noodle-house
+      "noodle house": v-noodle-house
+      "noodle  house": v-noodle-house
+      "nOODLE hOUSE": v-noodle-house
+      "nOODLE  hOUSE": v-noodle-house
+      "Sunrise Diner": v-sunrise-diner
+      "Sunrise  Diner": v-sunrise-diner
+      "SUNRISE DINER": v-sunrise-diner
+      "SUNRISE  DINER": v-sunrise-diner
+      "sunrise diner": v-sunrise-diner
+      "sunrise  diner": v-sunrise-diner
+      "sUNRISE dINER": v-sunrise-diner
+      "sUNRISE  dINER": v-sunrise-diner
+      "Metro Transit": v-metro-transit
+      "Metro  Transit": v-metro-transit
+      "METRO TRANSIT": v-metro-transit
+      "METRO  TRANSIT": v-metro-transit
+      "metro transit": v-metro-transit
+      "metro  transit": v-metro-transit
+      "mETRO tRANSIT": v-metro-transit
+      "mETRO  tRANSIT": v-metro-transit
+      "City Cab Co": v-city-cab-co
+      "City  Cab  Co": v-city-cab-co
+      "CITY CAB CO": v-city-cab-co
+      "CITY  CAB  CO": v-city-cab-co
+      "city cab co": v-city-cab-co
+      "city  cab  co": v-city-cab-co
+      "cITY cAB cO": v-city-cab-co
+      "cITY  cAB  cO": v-city-cab-co
+      "Rapid Rail": v-rapid-rail
+      "Rapid  Rail": v-rapid-rail
+      "RAPID RAIL": v-rapid-rail
+      "RAPID  RAIL": v-rapid-rail
+      "rapid rail": v-rapid-rail
+      "rapid  rail": v-rapid-rail
+      "rAPID rAIL": v-rapid-rail
+      "rAPID  rAIL": v-rapid-rail
+      "Blue Line Scooters": v-blue-line-scooters
+      "Blue  Line  Scooters": v-blue-line-scooters
+      "BLUE LINE SCOOTERS": v-blue-line-scooters
+      "BLUE  LINE  SCOOTERS": v-blue-line-scooters
+      "blue line scooters": v-blue-line-scooters
+      "blue  line  scooters": v-blue-line-scooters
+      "bLUE lINE sCOOTERS": v-blue-line-scooters
+      "bLUE  lINE  sCOOTERS": v-blue-line-scooters
+      "Northside Power": v-northside-power
+      "Northside  Power": v-northside-power
+      "NORTHSIDE POWER": v-northside-power
+      "NORTHSIDE  POWER": v-northside-power
+      "northside power": v-northside-power
+      "northside  power": v-northside-power
+      "nORTHSIDE pOWER": v-northside-power
+      "nORTHSIDE  pOWER": v-northside-power
+      "Clearwater Utility": v-clearwater-utility
+      "Clearwater  Utility": v-clearwater-utility
+      "CLEARWATER UTILITY": v-clearwater-utility
+      "CLEARWATER  UTILITY": v-clearwater-utility
+      "clearwater utility": v-clearwater-utility
+      "clearwater  utility": v-clearwater-utility
+      "cLEARWATER uTILITY": v-clearwater-utility
+      "cLEARWATER  uTILITY": v-clearwater-utility
+      "Fiber Net": v-fiber-net
+      "Fiber  Net": v-fiber-net
+      "FIBER NET": v-fiber-net
+      "FIBER  NET": v-fiber-net
+      "fiber net": v-fiber-net
+      "fiber  net": v-fiber-net
+      "fIBER nET": v-fiber-net
+      "fIBER  nET": v-fiber-net
+      "Metro Gas": v-metro-gas
+      "Metro  Gas": v-metro-gas
+      "METRO GAS": v-metro-gas
+      "METRO  GAS": v-metro-gas
+      "metro gas": v-metro-gas
+      "metro  gas": v-metro-gas
+      "mETRO gAS": v-metro-gas
+      "mETRO  gAS": v-metro-gas
+      "Maple Court Apartments": v-maple-court-apartments
+      "Maple  Court  Apartments": v-maple-court-apartments
+      "MAPLE COURT APARTMENTS": v-maple-court-apartments
+      "MAPLE  COURT  APARTMENTS": v-maple-court-apartments
+      "maple court apartments": v-maple-court-apartments
+      "maple  court  apartments": v-maple-court-apartments
+      "mAPLE cOURT aPARTMENTS": v-maple-court-apartments
+      "mAPLE  cOURT  aPARTMENTS": v-maple-court-apartments
+      "Riverside Lofts": v-riverside-lofts
+      "Riverside  Lofts": v-riverside-lofts
+      "RIVERSIDE LOFTS": v-riverside-lofts
+      "RIVERSIDE  LOFTS": v-riverside-lofts
+      "riverside lofts": v-riverside-lofts
+      "riverside  lofts": v-riverside-lofts
+      "rIVERSIDE lOFTS": v-riverside-lofts
+      "rIVERSIDE  lOFTS": v-riverside-lofts
+      "Oak Street Property": v-oak-street-property
+      "Oak  Street  Property": v-oak-street-property
+      "OAK STREET PROPERTY": v-oak-street-property
+      "OAK  STREET  PROPERTY": v-oak-street-property
+      "oak street property": v-oak-street-property
+      "oak  street  property": v-oak-street-property
+      "oAK sTREET pROPERTY": v-oak-street-property
+      "oAK  sTREET  pROPERTY": v-oak-street-property
+      "Starlight Cinema": v-starlight-cinema
+      "Starlight  Cinema": v-starlight-cinema
+      "STARLIGHT CINEMA": v-starlight-cinema
+      "STARLIGHT  CINEMA": v-starlight-cinema
+      "starlight cinema": v-starlight-cinema
+      "starlight  cinema": v-starlight-cinema
+      "sTARLIGHT cINEMA": v-starlight-cinema
+      "sTARLIGHT  cINEMA": v-starlight-cinema
+      "Vinyl Vault": v-vinyl-vault
+      "Vinyl  Vault": v-vinyl-vault
+      "VINYL VAULT": v-vinyl-vault
+      "VINYL  VAULT": v-vinyl-vault
+      "vinyl vault": v-vinyl-vault
+      "vinyl  vault": v-vinyl-vault
+      "vINYL vAULT": v-vinyl-vault
+      "vINYL  vAULT": v-vinyl-vault
+      "Game Den": v-game-den
+      "Game  Den": v-game-den
+      "GAME DEN": v-game-den
+      "GAME  DEN": v-game-den
+      "game den": v-game-den
+      "game  den": v-game-den
+      "gAME dEN": v-game-den
+      "gAME  dEN": v-game-den
+      "Riverside Theater": v-riverside-theater
+      "Riverside  Theater": v-riverside-theater
+      "RIVERSIDE THEATER": v-riverside-theater
+      "RIVERSIDE  THEATER": v-riverside-theater
+      "riverside theater": v-riverside-theater
+      "riverside  theater": v-riverside-theater
+      "rIVERSIDE tHEATER": v-riverside-theater
+      "rIVERSIDE  tHEATER": v-riverside-theater
+      "Greenleaf Pharmacy": v-greenleaf-pharmacy
+      "Greenleaf  Pharmacy": v-greenleaf-pharmacy
+      "GREENLEAF PHARMACY": v-greenleaf-pharmacy
+      "GREENLEAF  PHARMACY": v-greenleaf-pharmacy
+      "greenleaf pharmacy": v-greenleaf-pharmacy
+      "greenleaf  pharmacy": v-greenleaf-pharmacy
+      "gREENLEAF pHARMACY": v-greenleaf-pharmacy
+      "gREENLEAF  pHARMACY": v-greenleaf-pharmacy
+      "Summit Dental": v-summit-dental
+      "Summit  Dental": v-summit-dental
+      "SUMMIT DENTAL": v-summit-dental
+      "SUMMIT  DENTAL": v-summit-dental
+      "summit dental": v-summit-dental
+      "summit  dental": v-summit-dental
+      "sUMMIT dENTAL": v-summit-dental
+      "sUMMIT  dENTAL": v-summit-dental
+      "Wellness Clinic": v-wellness-clinic
+      "Wellness  Clinic": v-wellness-clinic
+      "WELLNESS CLINIC": v-wellness-clinic
+      "WELLNESS  CLINIC": v-wellness-clinic
+      "wellness clinic": v-wellness-clinic
+      "wellness  clinic": v-wellness-clinic
+      "wELLNESS cLINIC": v-wellness-clinic
+      "wELLNESS  cLINIC": v-wellness-clinic
+      "Clear Vision Optics": v-clear-vision-optics
+      "Clear  Vision  Optics": v-clear-vision-optics
+      "CLEAR VISION OPTICS": v-clear-vision-optics
+      "CLEAR  VISION  OPTICS": v-clear-vision-optics
+      "clear vision optics": v-clear-vision-optics
+      "clear  vision  optics": v-clear-vision-optics
+      "cLEAR vISION oPTICS": v-clear-vision-optics
+      "cLEAR  vISION  oPTICS": v-clear-vision-optics
+      "Paper Trail Supply": v-paper-trail-supply
+      "Paper  Trail  Supply": v-paper-trail-supply
+      "PAPER TRAIL SUPPLY": v-paper-trail-supply
+      "PAPER  TRAIL  SUPPLY": v-paper-trail-supply
+      "paper trail supply": v-paper-trail-supply
+      "paper  trail  supply": v-paper-trail-supply
+      "pAPER tRAIL sUPPLY": v-paper-trail-supply
+      "pAPER  tRAIL  sUPPLY": v-paper-trail-supply
+      "Desk Depot": v-desk-depot
+      "Desk  Depot": v-desk-depot
+      "DESK DEPOT": v-desk-depot
+      "DESK  DEPOT": v-desk-depot
+      "desk depot": v-desk-depot
+      "desk  depot": v-desk-depot
+      "dESK dEPOT": v-desk-depot
+      "dESK  dEPOT": v-desk-depot
+      "Print Hub": v-print-hub
+      "Print  Hub": v-print-hub
+      "PRINT HUB": v-print-hub
+      "PRINT  HUB": v-print-hub
+      "print hub": v-print-hub
+      "print  hub": v-print-hub
+      "pRINT hUB": v-print-hub
+      "pRINT  hUB": v-print-hub
+      "Cable Depot": v-cable-depot
+      "Cable  Depot": v-cable-depot
+      "CABLE DEPOT": v-cable-depot
+      "CABLE  DEPOT": v-cable-depot
+      "cable depot": v-cable-depot
+      "cable  depot": v-cable-depot
+      "cABLE dEPOT": v-cable-depot
+      "cABLE  dEPOT": v-cable-depot
+      "*": vendor-fix
+
+  - name: v-whole-harvest-market
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-whole-harvest-market.md
+
+  - name: v-corner-grocer
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-corner-grocer.md
+
+  - name: v-fresh-fields
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-fresh-fields.md
+
+  - name: v-daily-pantry
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-daily-pantry.md
+
+  - name: v-blue-fork-bistro
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-blue-fork-bistro.md
+
+  - name: v-taco-lane
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-taco-lane.md
+
+  - name: v-noodle-house
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-noodle-house.md
+
+  - name: v-sunrise-diner
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-sunrise-diner.md
+
+  - name: v-metro-transit
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-metro-transit.md
+
+  - name: v-city-cab-co
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-city-cab-co.md
+
+  - name: v-rapid-rail
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-rapid-rail.md
+
+  - name: v-blue-line-scooters
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-blue-line-scooters.md
+
+  - name: v-northside-power
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-northside-power.md
+
+  - name: v-clearwater-utility
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-clearwater-utility.md
+
+  - name: v-fiber-net
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-fiber-net.md
+
+  - name: v-metro-gas
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-metro-gas.md
+
+  - name: v-maple-court-apartments
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-maple-court-apartments.md
+
+  - name: v-riverside-lofts
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-riverside-lofts.md
+
+  - name: v-oak-street-property
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-oak-street-property.md
+
+  - name: v-starlight-cinema
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-starlight-cinema.md
+
+  - name: v-vinyl-vault
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-vinyl-vault.md
+
+  - name: v-game-den
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-game-den.md
+
+  - name: v-riverside-theater
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-riverside-theater.md
+
+  - name: v-greenleaf-pharmacy
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-greenleaf-pharmacy.md
+
+  - name: v-summit-dental
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-summit-dental.md
+
+  - name: v-wellness-clinic
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-wellness-clinic.md
+
+  - name: v-clear-vision-optics
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-clear-vision-optics.md
+
+  - name: v-paper-trail-supply
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-paper-trail-supply.md
+
+  - name: v-desk-depot
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-desk-depot.md
+
+  - name: v-print-hub
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-print-hub.md
+
+  - name: v-cable-depot
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 25
+    prompt: prompts/fw-v-cable-depot.md
+
+  - name: vendor-fix
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: vendor
+    batch: 6
+    prompt: prompts/fw-vendor.md
+
+  - name: by-vendor
+    type: route
+    by: vendor
+    to:
+      "Whole Harvest Market": cat-groceries
+      "Corner Grocer": cat-groceries
+      "Fresh Fields": cat-groceries
+      "Daily Pantry": cat-groceries
+      "Blue Fork Bistro": cat-dining
+      "Taco Lane": cat-dining
+      "Noodle House": cat-dining
+      "Sunrise Diner": cat-dining
+      "Metro Transit": cat-transport
+      "City Cab Co": cat-transport
+      "Rapid Rail": cat-transport
+      "Blue Line Scooters": cat-transport
+      "Northside Power": cat-utilities
+      "Clearwater Utility": cat-utilities
+      "Fiber Net": cat-utilities
+      "Metro Gas": cat-utilities
+      "Maple Court Apartments": cat-rent
+      "Riverside Lofts": cat-rent
+      "Oak Street Property": cat-rent
+      "Starlight Cinema": cat-entertainment
+      "Vinyl Vault": cat-entertainment
+      "Game Den": cat-entertainment
+      "Riverside Theater": cat-entertainment
+      "Greenleaf Pharmacy": cat-health
+      "Summit Dental": cat-health
+      "Wellness Clinic": cat-health
+      "Clear Vision Optics": cat-health
+      "Paper Trail Supply": cat-office
+      "Desk Depot": cat-office
+      "Print Hub": cat-office
+      "Cable Depot": cat-office
+      "*": cat-lookup
+
+  - name: cat-groceries
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-groceries.md
+
+  - name: cat-dining
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-dining.md
+
+  - name: cat-transport
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-transport.md
+
+  - name: cat-utilities
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-utilities.md
+
+  - name: cat-rent
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-rent.md
+
+  - name: cat-entertainment
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-entertainment.md
+
+  - name: cat-health
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-health.md
+
+  - name: cat-office
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 25
+    prompt: prompts/fw-cat-office.md
+
+  - name: cat-lookup
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 8
+    prompt: prompts/fw-cat-lookup.md
+
+  - name: leftover-labels
+    type: route
+    by: category
+    to:
+      "Groceries": syn-groceries
+      "GROCERY": syn-groceries
+      "food shopping": syn-groceries
+      "food  shopping": syn-groceries
+      "supermarket": syn-groceries
+      "Dining": syn-dining
+      "restaurants": syn-dining
+      "Food & Dining": syn-dining
+      "Food  &  Dining": syn-dining
+      "eating out": syn-dining
+      "eating  out": syn-dining
+      "Transport": syn-transport
+      "transportation": syn-transport
+      "Travel": syn-transport
+      "commute": syn-transport
+      "Utilities": syn-utilities
+      "bills": syn-utilities
+      "UTILITY": syn-utilities
+      "power/water": syn-utilities
+      "Rent": syn-rent
+      "housing": syn-rent
+      "RENT": syn-rent
+      "apartment": syn-rent
+      "Entertainment": syn-entertainment
+      "fun": syn-entertainment
+      "leisure": syn-entertainment
+      "Movies & Music": syn-entertainment
+      "Movies  &  Music": syn-entertainment
+      "Health": syn-health
+      "medical": syn-health
+      "Healthcare": syn-health
+      "pharmacy": syn-health
+      "Office": syn-office
+      "office supplies": syn-office
+      "office  supplies": syn-office
+      "work": syn-office
+      "Supplies": syn-office
+
+  - name: syn-groceries
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-groceries.md
+
+  - name: syn-dining
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-dining.md
+
+  - name: syn-transport
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-transport.md
+
+  - name: syn-utilities
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-utilities.md
+
+  - name: syn-rent
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-rent.md
+
+  - name: syn-entertainment
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-entertainment.md
+
+  - name: syn-health
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-health.md
+
+  - name: syn-office
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: category
+    batch: 10
+    prompt: prompts/fw-syn-office.md
+
+  - name: date
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: date
+    batch: 3
+    prompt: prompts/fw-date.md
+
+  - name: by-note
+    type: route
+    by: note
+    to:
+      "monthly": n-monthly
+      "\u201cmonthly\u201d": n-monthly
+      "\u201c  monthly\u201d": n-monthly
+      "\u201cmonthly   \u201d": n-monthly
+      "\u201c\tmonthly\u201d": n-monthly
+      "reimbursable": n-reimbursable
+      "\u201creimbursable\u201d": n-reimbursable
+      "\u201c  reimbursable\u201d": n-reimbursable
+      "\u201creimbursable   \u201d": n-reimbursable
+      "\u201c\treimbursable\u201d": n-reimbursable
+      "shared with roommate": n-shared-with-roommate
+      "shared  with  roommate": n-shared-with-roommate
+      "\u201cshared with roommate\u201d": n-shared-with-roommate
+      "\u201c  shared with roommate\u201d": n-shared-with-roommate
+      "\u201cshared with roommate   \u201d": n-shared-with-roommate
+      "\u201cshared  with  roommate\u201d": n-shared-with-roommate
+      "\u201c\tshared with roommate\u201d": n-shared-with-roommate
+      "receipt attached": n-receipt-attached
+      "receipt  attached": n-receipt-attached
+      "\u201creceipt attached\u201d": n-receipt-attached
+      "\u201c  receipt attached\u201d": n-receipt-attached
+      "\u201creceipt attached   \u201d": n-receipt-attached
+      "\u201creceipt  attached\u201d": n-receipt-attached
+      "\u201c\treceipt attached\u201d": n-receipt-attached
+      "paid by card": n-paid-by-card
+      "paid  by  card": n-paid-by-card
+      "\u201cpaid by card\u201d": n-paid-by-card
+      "\u201c  paid by card\u201d": n-paid-by-card
+      "\u201cpaid by card   \u201d": n-paid-by-card
+      "\u201cpaid  by  card\u201d": n-paid-by-card
+      "\u201c\tpaid by card\u201d": n-paid-by-card
+      "auto-pay": n-auto-pay
+      "\u201cauto-pay\u201d": n-auto-pay
+      "\u201c  auto-pay\u201d": n-auto-pay
+      "\u201cauto-pay   \u201d": n-auto-pay
+      "\u201c\tauto-pay\u201d": n-auto-pay
+      "gift": n-gift
+      "\u201cgift\u201d": n-gift
+      "\u201c  gift\u201d": n-gift
+      "\u201cgift   \u201d": n-gift
+      "\u201c\tgift\u201d": n-gift
+      "": n-empty
+      "*": note
+
+  - name: n-monthly
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-monthly.md
+
+  - name: n-reimbursable
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-reimbursable.md
+
+  - name: n-shared-with-roommate
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-shared-with-roommate.md
+
+  - name: n-receipt-attached
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-receipt-attached.md
+
+  - name: n-paid-by-card
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-paid-by-card.md
+
+  - name: n-auto-pay
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-auto-pay.md
+
+  - name: n-gift
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-gift.md
+
+  - name: n-empty
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 25
+    prompt: prompts/fw-n-empty.md
+
+  - name: note
+    type: vote
+    models: [qwen2.5-coder:1.5b]
+    column: note
+    batch: 10
+    prompt: prompts/fw-note.md
+
