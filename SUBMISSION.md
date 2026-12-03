@@ -316,3 +316,5 @@ Specific beats polite.
 ## 4. Video
 
 <!-- Link to the screen recording (up to 3 minutes, your own voice). -->
+
+[Featherweight demo on YouTube](https://youtu.be/STIacbxGUYc) (2:37). The fight in the video is a real screen recording on my laptop, sped up 13 times, and the voice is mine.
